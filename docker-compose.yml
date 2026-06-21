@@ -1,0 +1,96 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lexradar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lexradar}
+      POSTGRES_DB: ${POSTGRES_DB:-lexradar}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lexradar}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-lexradar}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-lexradar}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+
+  app:
+    build: .
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    build: .
+    env_file: .env
+    depends_on:
+      - app
+      - rabbitmq
+      - redis
+    volumes:
+      - .:/app
+    command: celery -A app.workers.celery_app worker --loglevel=info -Q default,sources,scoring,digest
+
+  beat:
+    build: .
+    env_file: .env
+    depends_on:
+      - app
+      - rabbitmq
+    volumes:
+      - .:/app
+    command: celery -A app.workers.celery_app beat --loglevel=info
+
+  flower:
+    build: .
+    env_file: .env
+    depends_on:
+      - rabbitmq
+      - redis
+    ports:
+      - "5555:5555"
+    command: celery -A app.workers.celery_app flower --port=5555
+
+  bot:
+    build: .
+    env_file: .env
+    depends_on:
+      - app
+      - postgres
+    volumes:
+      - .:/app
+    command: python -m app.bot.main
+
+volumes:
+  postgres_data:
+  redis_data:
+  rabbitmq_data:
